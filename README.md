@@ -107,20 +107,46 @@ your bank already provides those in MoneyMoney. All your held positions are in
 EUR, so no currency conversion is performed; if you later hold a non-EUR
 security, the price is passed through in its own currency via `currencyOfPrice`.
 
-## About historical quotes
+## Historical charts
 
-**MoneyMoney's extension API cannot import a historical price series.** A security
-entry carries only a *current* price snapshot, and MoneyMoney records
-account-value history only *going forward* from each refresh. So:
+MoneyMoney keeps two kinds of history, and they reach it by different paths:
 
-- **Stocks/ETFs** (with an ISIN, e.g. a broker depot) — MoneyMoney can chart
-  their history itself using its built-in quote providers once it knows the ISIN.
-- **Crypto / real estate** (no ISIN) — MoneyMoney cannot backfill history through
-  the extension. It will accumulate history from the day you start syncing.
+- **Balance history (cash / `(Verrechnung)` accounts) — handled automatically.**
+  MoneyMoney *derives* a regular account's balance history by walking back from
+  the current balance through its transactions. Because the extension sends each
+  portfolio's full transaction history, MoneyMoney builds the `(Verrechnung)`
+  ledger's balance chart all the way back on its own — nothing extra needed.
 
-The only way to backfill real history for the ISIN-less holdings is to write
-directly into MoneyMoney's own SQLite database, which is unsupported and risky —
-that is being explored separately (see the project task list).
+- **Value history (securities `portfolio_chart`) — needs `pp-chart-backfill.py`.**
+  A portfolio's value chart is price-driven (holdings × historical quote). The
+  Web Banking API only accepts a *current* price, so it can only accumulate
+  forward — there is no API way to seed the past. For ISIN securities MoneyMoney
+  fills this from its own quote providers, but for crypto / real estate it can't.
+
+### `pp-chart-backfill.py` (optional, advanced)
+
+A one-shot tool that reconstructs each synced portfolio's daily value history
+from the PP file and writes it straight into MoneyMoney's SQLCipher database
+(`portfolio_chart`, including the `securities_key=0` account-total line).
+
+```bash
+# 1. Quit MoneyMoney (it locks the database)
+# 2. Dry run first — generates the SQL, touches nothing:
+python3 pp-chart-backfill.py --dry-run
+# 3. Apply (makes a timestamped DB backup first):
+python3 pp-chart-backfill.py
+```
+
+It is **automatic** — no account names/IDs are hard-coded. It maps a PP portfolio
+to its MoneyMoney account via `accounts.account == <PP UUID>` and each holding to
+its `securities_key` via `securities.ident == <PP security name>`; unmatched
+(e.g. sold-out) holdings are skipped.
+
+> **Caveats.** This writes directly to MoneyMoney's database, which is
+> **unsupported** and could change between versions. MoneyMoney must be **quit**
+> first. The tool always makes a backup, but keep your own too. Verified against
+> SQLCipher 4 (key `nopasswd`) and PP file format v69. Per-instrument and overall
+> charts render correctly and **survive account refreshes**.
 
 ## Notes / assumptions
 
