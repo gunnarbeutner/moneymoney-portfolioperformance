@@ -272,7 +272,12 @@ def main():
         if ans not in ("y", "yes"):
             print("aborted."); return
 
-    backup = db + ".pp-backup-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    # Back up OUTSIDE MoneyMoney's Database folder (a stray .sqlite in there
+    # clutters the app's folder), into ~/MoneyMoney-pp-backups/.
+    backup_dir = os.path.expanduser("~/MoneyMoney-pp-backups")
+    os.makedirs(backup_dir, exist_ok=True)
+    backup = os.path.join(backup_dir, "MoneyMoney-" +
+                          datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + ".sqlite")
     shutil.copy2(db, backup)
     print(f"backup: {backup}")
     sql_exec(db, key, sql_text)
