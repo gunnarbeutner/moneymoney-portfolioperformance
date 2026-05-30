@@ -28,7 +28,12 @@ they can only make HTTP requests. So a Lua extension alone *cannot* read your
    `AccountTypePortfolio` (stock account), with every holding as a security, plus
    a companion ledger account (`<name> (Verrechnung)`) holding that portfolio's
    buy/sell/dividend transactions — MoneyMoney portfolio accounts can't hold
-   transactions themselves, so the trades live in a separate account.
+   transactions themselves, so the trades live in a separate account. Fees and
+   taxes are itemised (a sale shows the gross plus separate `Gebühr`/`Steuer`
+   lines that net back to PP's cash amount). The ledger is created for every shown
+   portfolio (even one with no transactions yet, so it's ready for future
+   activity) and reports a `0` balance — it's a pass-through ledger, since the
+   funding side of the trades lives in your real bank accounts.
 
 ## Install
 
@@ -75,7 +80,7 @@ keychain.
 | `skipEmpty` | `true` | Hide portfolios with no current holdings |
 | `skipRetired` | `true` | Hide retired/archived portfolios |
 | `includeAccounts` | `false` | Also expose PP cash accounts (as `AccountTypeOther`) |
-| `includeTransactions` | `true` | For each portfolio, also expose a companion ledger account (`<name> (Verrechnung)`) holding its buy/sell/dividend transactions |
+| `includeTransactions` | `true` | For each shown portfolio, expose a companion `(Verrechnung)` ledger for its buy/sell/dividend transactions (created even when empty; reports a `0` pass-through balance) |
 | `keychainService` | `de.beutner.pp-bridge` | Keychain service/label for the token + TLS identity |
 | `certSHA256` | — | DER SHA-256 of our cert (required). The helper loads **only** the keychain identity with this exact fingerprint — never by label/CN — so it can't grab an unrelated identity (e.g. an Apple Developer cert). Set by the installer. |
 
@@ -107,11 +112,12 @@ conversion; a non-base-currency price is passed through in its own currency via
 
 MoneyMoney keeps two kinds of history, and they reach it by different paths:
 
-- **Balance history (cash / `(Verrechnung)` accounts) — handled automatically.**
-  MoneyMoney *derives* a regular account's balance history by walking back from
-  the current balance through its transactions. Because the extension sends each
-  portfolio's full transaction history, MoneyMoney builds the `(Verrechnung)`
-  ledger's balance chart all the way back on its own — nothing extra needed.
+- **Balance history (cash / `(Verrechnung)` accounts) — built by MoneyMoney.**
+  MoneyMoney *derives* a regular account's balance chart by walking back from the
+  current balance through its transactions, so the `(Verrechnung)` ledger's chart
+  is reconstructed back to the first trade on its own. The ledger's *headline*
+  balance is reported as `0` (pass-through); to fold in the real funding flows and
+  reconcile it, see `pp-cash-migrate.py` below.
 
 - **Value history (securities `portfolio_chart`) — needs `pp-chart-backfill.py`.**
   A portfolio's value chart is price-driven (holdings × historical quote). The
@@ -129,7 +135,7 @@ from the PP file and writes it straight into MoneyMoney's SQLCipher database
 # 1. Quit MoneyMoney (it locks the database)
 # 2. Dry run first — generates the SQL, touches nothing:
 python3 pp-chart-backfill.py --dry-run
-# 3. Apply (makes a timestamped DB backup first):
+# 3. Apply (backs up to ~/MoneyMoney-pp-backups/ first):
 python3 pp-chart-backfill.py
 ```
 
@@ -146,12 +152,12 @@ its `securities_key` via `securities.ident == <PP security name>`; unmatched
 
 ### `pp-cash-migrate.py` (optional, advanced)
 
-The `(Verrechnung)` ledger holds the PP buys/sells/dividends, so its balance is
-the net cash spent on the portfolio. If you previously tracked the same holdings
+The net of the `(Verrechnung)` ledger's PP buys/sells/dividends is the cash spent
+on the portfolio, not a real balance. If you previously tracked the same holdings
 in a *manual* MoneyMoney account, the deposits/withdrawals that funded the trades
-live there. This tool copies those funding transactions into the ledger so it
-reconciles toward €0 (the residual is the true unreconciled amount — fees, crypto
-received without a cash purchase, …).
+live there. This tool copies those funding transactions into the ledger and
+reconciles it — the residual after funding is the true unreconciled amount (fees,
+crypto received without a cash purchase, …).
 
 ```bash
 # Quit MoneyMoney first, then:
@@ -162,12 +168,38 @@ python3 pp-cash-migrate.py               # apply
 - **Automatic pairing:** each `<X> (Verrechnung)` account is matched to the old
   manual account named `<X>` (no PP UUID). Value-adjustment transactions are
   excluded by category (`EXCLUDE_CATEGORY`, default `Wertanpassung`); split-child
-  rows are skipped; copies are flattened.
+  rows are skipped; copies are flattened (using `''`/`0` where MoneyMoney would
+  crash on a NULL `identifier`).
+- **Reconciles the ledger:** after copying, it rebuilds the account's
+  `balance_chart` from all its transactions and rewrites the headline balance to
+  the reconciled total. The headline is derived from the *actual* ledger sum, so
+  rows you add by hand are included and a re-run won't reset it.
 - **Idempotent:** copies are tagged (`kref="PPMIG"`) and re-runs only add rows not
   already copied — safe to run repeatedly (e.g. if a refresh reconciles some
   away). It does **not** make its own backup (it relies on yours), and cannot
   remove stale copies (MoneyMoney's FTS delete-triggers need a tokenizer the CLI
   lacks) — restore the backup and re-run for a clean slate.
+
+### `pp-bank-chart-fill.py` (optional, advanced)
+
+For a depot you *also* track in PortfolioPerformance but whose MoneyMoney account
+is **bank-synced** (not from this extension), MoneyMoney's value chart is often
+sparse / short. This fills the missing days from PP — holdings (replayed from PP's
+transactions) × historical price — pairing the account to the PP portfolio **by
+name** and mapping holdings to the account's securities **by ISIN**.
+
+```bash
+# Quit MoneyMoney first, then:
+python3 pp-bank-chart-fill.py --dry-run        # default portfolio: Scalable-Capital-Depot
+python3 pp-bank-chart-fill.py                  # PP_PORTFOLIO="..." to target another
+```
+
+- **Fill-only (`INSERT OR IGNORE`):** existing broker points are kept; only gaps
+  and back-history are added (per-security rows plus the `securities_key=0` total,
+  kept equal to the sum of per-security). Backs up to `~/MoneyMoney-pp-backups/`.
+- **Limit:** only the account's *current* securities can be charted — history from
+  before they were first held, or holdings since sold (which MoneyMoney no longer
+  has), can't be filled, so the total can be understated during such periods.
 
 ## Notes / assumptions
 
