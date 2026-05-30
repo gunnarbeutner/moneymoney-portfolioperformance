@@ -142,12 +142,18 @@ from the PP file and writes it straight into MoneyMoney's SQLCipher database
 python3 pp-chart-backfill.py --dry-run
 # 3. Apply (backs up to ~/MoneyMoney-pp-backups/ first):
 python3 pp-chart-backfill.py
+# Limit to one portfolio (repeatable; or set PP_PORTFOLIO="Immobilien"):
+python3 pp-chart-backfill.py --portfolio Immobilien
 ```
 
 It is **automatic** — no account names/IDs are hard-coded. It maps a PP portfolio
 to its MoneyMoney account via `accounts.account == <PP UUID>` and each holding to
-its `securities_key` via `securities.ident == <PP security name>`; unmatched
-(e.g. sold-out) holdings are skipped.
+its `securities_key` via `securities.ident == <PP security name>`. By default it
+back-fills every synced portfolio; pass `--portfolio NAME` (repeatable) to scope
+it to one. A holding MoneyMoney no longer lists (sold before today, so it has no
+`securities_key`) gets no per-instrument line, but its value while held still
+counts toward the account total — so the overall chart is correct for the period
+the position existed.
 
 > **Caveats.** This writes directly to MoneyMoney's database, which is
 > **unsupported** and could change between versions. MoneyMoney must be **quit**

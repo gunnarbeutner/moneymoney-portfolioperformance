@@ -21,6 +21,11 @@ this reconstructs each holding's daily value (shares-on-day x price-on-day) and
 writes per-instrument rows plus the securities_key=0 "account total" line that
 MoneyMoney uses for the overall account chart.
 
+A holding MoneyMoney no longer lists (sold before today, so it has no matching
+securities row) gets no per-instrument line, but its value while held still
+counts toward the account total — so the overall chart is correct for the period
+the position existed.
+
 Mapping is automatic — no account names or IDs are hard-coded:
   * portfolio account  : accounts.account == <PP portfolio UUID>
   * holding -> securities_key : securities.ident == <PP security name>
@@ -36,6 +41,8 @@ Usage
        PP_FILE=/path/to/Your.portfolio
        MM_DB=/path/to/MoneyMoney.sqlite
        MM_KEY=nopasswd                        # MoneyMoney's SQLCipher key
+       PP_PORTFOLIO="Immobilien"              # same as a single --portfolio
+       --portfolio NAME   limit to this PP portfolio (repeatable); default: all
        --dry-run    only write the .sql file, do not touch the database
        --yes        skip the confirmation prompt
 A timestamped backup of the database is always made before writing.
@@ -191,9 +198,28 @@ def build_series(client, portfolio_uuid):
 
 # ---------------------------------------------------------------------------
 
+def opt_values(flag):
+    """Collect values for a repeatable '--flag value' / '--flag=value' option."""
+    vals, i = [], 1
+    while i < len(sys.argv):
+        a = sys.argv[i]
+        if a == flag and i + 1 < len(sys.argv):
+            vals.append(sys.argv[i + 1]); i += 2
+        elif a.startswith(flag + "="):
+            vals.append(a.split("=", 1)[1]); i += 1
+        else:
+            i += 1
+    return vals
+
 def main():
     dry = "--dry-run" in sys.argv
     assume_yes = "--yes" in sys.argv
+    # --portfolio NAME (repeatable) limits the run to specific PP portfolios by
+    # name; falls back to the PP_PORTFOLIO env var. Empty = all synced portfolios.
+    only = opt_values("--portfolio")
+    if not only and os.environ.get("PP_PORTFOLIO"):
+        only = [os.environ["PP_PORTFOLIO"]]
+    only_lc = {n.lower() for n in only}
     pp_path, db, key = resolve_config()
     print(f"PP file: {pp_path}\nMoneyMoney DB: {db}\n")
 
@@ -207,13 +233,24 @@ def main():
     base_ccy = s_(client, 12) or "EUR"
     portfolios = {s_(pb(v), 1): s_(pb(v), 2) for v in client.get(4, [])}  # uuid -> name
 
+    if only_lc:
+        known_lc = {(n or "").lower() for n in portfolios.values()}
+        missing = [n for n in only if n.lower() not in known_lc]
+        if missing:
+            print("warning: no PP portfolio named: " + ", ".join(missing))
+            print("known portfolios: " +
+                  ", ".join(sorted(n for n in portfolios.values() if n)) + "\n")
+        print("Limiting to: " + ", ".join(only) + "\n")
+
     # MoneyMoney accounts: account-column (PP uuid) -> account_key. No name match.
     acct_by_uuid = {}
     for rowid, account in sql_query(db, key, "SELECT rowid, account FROM accounts;"):
         if account: acct_by_uuid[account] = int(rowid)
 
-    plans = []  # (account_key, name, {securities_key: {day: value}})
+    plans = []  # (account_key, name, {securities_key: {day: value}}, [unmatched series])
     for uuid, pname in portfolios.items():
+        if only_lc and (pname or "").lower() not in only_lc:
+            continue  # --portfolio / PP_PORTFOLIO filter
         ak = acct_by_uuid.get(uuid)
         if ak is None:
             continue  # this PP portfolio isn't synced into MoneyMoney
@@ -225,17 +262,25 @@ def main():
                 f"AND (deleted IS NULL OR deleted=0);"):
             name2key[ident] = int(rowid)
         series = build_series(client, uuid)
-        by_key, unmatched = {}, []
+        # A holding MoneyMoney still lists (matching securities_key) gets its own
+        # instrument line. A holding it no longer has — e.g. a position sold before
+        # today — has no key, so it can't be an instrument line, but it WAS part of
+        # the account's value while held, so its series still feeds the account
+        # total (securities_key=0) over its holding period.
+        by_key, extra, unmatched = {}, [], []
         for sname, vals in series.items():
             k = name2key.get(sname)
-            if k is None: unmatched.append(sname); continue
-            by_key[k] = vals
-        if not by_key:
-            print(f"  - {pname} (acct {ak}): no chartable holdings matched, skipping")
+            if k is None:
+                extra.append(vals); unmatched.append(sname)
+            else:
+                by_key[k] = vals
+        if not by_key and not extra:
+            print(f"  - {pname} (acct {ak}): no chartable holdings, skipping")
             continue
-        plans.append((ak, pname, by_key))
+        plans.append((ak, pname, by_key, extra))
         msg = f"  + {pname} (acct {ak}): {len(by_key)} instruments"
-        if unmatched: msg += f"  [no securities_key for: {', '.join(unmatched)}]"
+        if unmatched:
+            msg += f"  [+{len(unmatched)} in total only (sold/unlisted): {', '.join(unmatched)}]"
         print(msg)
 
     if not plans:
@@ -243,12 +288,15 @@ def main():
 
     # Emit SQL: for each account, daily grid; securities_key=0 = account total.
     lines, nrows = [], 0
-    for ak, _pname, by_key in plans:
-        all_days = sorted(set().union(*[set(v) for v in by_key.values()]))
+    for ak, _pname, by_key, extra in plans:
+        all_series = list(by_key.values()) + extra
+        all_days = sorted(set().union(*[set(v) for v in all_series])) if all_series else []
         for day in all_days:
             ts = day * 86400 + 43200  # noon UTC, matching MoneyMoney
             held = [(k, v[day]) for k, v in by_key.items() if day in v]
-            total = sum(x for _, x in held)
+            # Total includes the held instrument lines plus any sold/unlisted
+            # holdings' value for that day (no instrument line of their own).
+            total = sum(x for _, x in held) + sum(v[day] for v in extra if day in v)
             lines.append(f"INSERT OR REPLACE INTO portfolio_chart "
                          f"(account_key,currency,timestamp,balance,securities_key) "
                          f"VALUES ({ak},'{base_ccy}',{ts},{total:.6f},0);")
