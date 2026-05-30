@@ -465,11 +465,12 @@ func parsePortfolio(_ raw: Data) throws -> Parsed {
     // Cost basis per (portfolio uuid, security uuid), in base currency, by moving
     // average — so a partial sale reduces the basis proportionally, matching the
     // "Einstandskurs" a broker reports. PP stores a buy's field-11 `amount` as the
-    // total cash that moved (gross, incl. fees+taxes from `units`); the value
-    // attributable to the shares is amount − fee − tax. Sales reduce shares and
-    // basis at the running average; a security transfer carries its basis to the
-    // receiving portfolio. Processed in date order so transfers see a basis that
-    // already exists on the source side.
+    // total cash that moved (gross + fee + tax, the fee/tax broken out in `units`).
+    // We include the purchase fee in the basis (acquisition cost, as a broker
+    // reports it) but not tax, so the share cost is amount − tax. Sales reduce
+    // shares and basis at the running average; a security transfer carries its
+    // basis to the receiving portfolio. Processed in date order so transfers see a
+    // basis that already exists on the source side.
     var costBasis: [String: [String: Double]] = [:]   // port -> sec -> total cost
     var runShares: [String: [String: Double]] = [:]   // port -> sec -> running shares
     let dated = txns.map { (t: $0, date: timestampSeconds($0.msg(9)) ?? 0) }
@@ -480,19 +481,19 @@ func parsePortfolio(_ raw: Data) throws -> Parsed {
         guard let sec = t.str(14) else { continue }
         let qty = Double(t.int(12) ?? 0) / SHARE
         let amt = Double(t.int(11) ?? 0) / MONEY
-        var fee = 0.0, tax = 0.0
+        var tax = 0.0
         for u in t.msgs(15) {
             let ua = Double(u.int(2) ?? 0) / MONEY
-            switch Int(u.int(1) ?? 0) { case 2: fee += ua; case 1: tax += ua; default: break }
+            if Int(u.int(1) ?? 0) == 1 { tax += ua }   // 1 = TAX (fee is kept in the basis)
         }
         func avg(_ port: String) -> Double {
             let s = runShares[port]?[sec] ?? 0
             return s > 1e-12 ? (costBasis[port]?[sec] ?? 0) / s : 0
         }
         switch type {
-        case 0, 2:  // PURCHASE, INBOUND_DELIVERY — share cost = cash paid minus fees/taxes
+        case 0, 2:  // PURCHASE, INBOUND_DELIVERY — acquisition cost incl. fee (cash paid minus tax)
             guard let port = t.str(4) else { continue }
-            costBasis[port, default: [:]][sec, default: 0] += (amt - fee - tax)
+            costBasis[port, default: [:]][sec, default: 0] += (amt - tax)
             runShares[port, default: [:]][sec, default: 0] += qty
         case 1, 3:  // SALE, OUTBOUND_DELIVERY — drop basis at the running average
             guard let port = t.str(4) else { continue }

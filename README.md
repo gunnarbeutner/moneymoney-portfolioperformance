@@ -104,9 +104,10 @@ depot, …) becomes a MoneyMoney securities account listing its holdings
 (quantity × latest price), plus a companion `(Verrechnung)` ledger for its
 transactions. Each holding also carries a **purchase price** (`purchasePrice`,
 the "Einstandskurs") so MoneyMoney shows gain/loss like a real broker account.
-It's a moving-average cost basis computed from the PP buy/sell/transfer history
-(in the base currency, so it's emitted only for base-currency holdings; airdrops
-or holdings with no recorded cost get none rather than a fake 100% gain). Empty and retired portfolios are hidden via `skipEmpty` /
+It's a moving-average cost basis computed from the PP buy/sell/transfer history,
+including purchase fees (in the base currency, so it's emitted only for
+base-currency holdings; airdrops or holdings with no recorded cost get none
+rather than a fake 100% gain). Empty and retired portfolios are hidden via `skipEmpty` /
 `skipRetired`; PP cash accounts are hidden by default (`includeAccounts: false`)
 since your bank already provides those. Holdings in the base currency need no
 conversion; a non-base-currency price is passed through in its own currency via
