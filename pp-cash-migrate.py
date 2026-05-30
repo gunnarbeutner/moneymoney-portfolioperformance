@@ -138,10 +138,11 @@ def main():
     for old_ak, new_ak, base in pairs:
         eligible, total = q(db, key, f"SELECT count(*), coalesce(round(sum(amount),2),0) "
                                      f"FROM transactions WHERE {src_where(old_ak)};")[0]
-        to_insert = q(db, key, f"SELECT count(*) FROM transactions "
-                              f"WHERE {src_where(old_ak)} AND {not_dup(new_ak)};")[0][0]
-        before = q(db, key, f"SELECT coalesce(round(sum(amount),2),0) FROM transactions "
-                            f"WHERE local_account_key={new_ak};")[0][0]
+        ti = q(db, key, f"SELECT count(*), coalesce(round(sum(amount),2),0) FROM transactions "
+                       f"WHERE {src_where(old_ak)} AND {not_dup(new_ak)};")[0]
+        to_insert, to_insert_sum = ti[0], float(ti[1])
+        before = float(q(db, key, f"SELECT coalesce(round(sum(amount),2),0) FROM transactions "
+                                  f"WHERE local_account_key={new_ak};")[0][0])
         print(f"  + {base}: {eligible} funding txns ({total} €) from acct {old_ak}; "
               f"{to_insert} new to copy -> {new_ak}  (ledger now {before} €)")
         select = ",".join(overrides.get(c, c).format(new=new_ak) for c in cols)
@@ -155,13 +156,12 @@ def main():
         #    anchors the curve to the stored headline balance), so rebuild it from
         #    ALL the account's transactions;
         #  - the headline balance is the extension-reported PP net, so rewrite it to
-        #    the reconciled total (PP transactions + all funding) in MoneyMoney's own
-        #    ASCII format. Both are overwritten on the next refresh — re-run to redo.
-        pp_sum = float(q(db, key, f"SELECT coalesce(round(sum(amount),2),0) FROM transactions "
-                                  f"WHERE local_account_key={new_ak} AND coalesce(kref,'')!='{MARKER}';")[0][0])
+        #    the reconciled total. We use (current sum + what this run inserts) so any
+        #    manually-added rows already in the ledger are included too. Both are
+        #    overwritten on the next refresh — re-run to redo.
         crow = q(db, key, f"SELECT coalesce(currency,'EUR') FROM accounts WHERE rowid={new_ak};")
         ccy = crow[0][0] if crow else "EUR"
-        reconciled = round(pp_sum + float(total), 2)
+        reconciled = round(before + to_insert_sum, 2)
         stmts.append(f"DELETE FROM balance_chart WHERE account_key={new_ak};")
         stmts.append(f"INSERT INTO balance_chart (account_key,currency,timestamp,balance) "
                      f"SELECT {new_ak}, coalesce(currency,'{ccy}'), timestamp, sum(amount) "
