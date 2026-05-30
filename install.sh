@@ -169,9 +169,11 @@ echo
 say "Verifying helper is up (HTTPS)..."
 # On first launch the freshly built (unsigned) binary asks the keychain for
 # permission to use the TLS private key — a system prompt you must approve. The
-# helper blocks on that until you click "Allow", so poll for a while instead of
-# checking once: this gives you time to respond to the prompt.
-say "  (macOS may ask to allow access to the TLS key — click Allow if prompted)"
+# helper blocks on that until you respond, so poll for a while instead of
+# checking once: this gives you time to click the dialog. Tell the user to pick
+# "Always Allow" so the agent is added to the key's ACL and won't prompt again on
+# later restarts (plain "Allow" grants this launch only and re-prompts next time).
+say "  (macOS may ask to use the TLS key — click \"Always Allow\" so it won't ask again)"
 deadline=$((SECONDS + 60))
 ok=0
 while (( SECONDS < deadline )); do
@@ -185,7 +187,7 @@ if (( ok )); then
   say "Helper responding on https://127.0.0.1:$PORT"
 else
   warn "Helper not responding after 60s. Check the log: $LOG"
-  warn "If a keychain prompt is still open, approve it, then re-run this script."
+  warn "If a keychain prompt is still open, click \"Always Allow\", then re-run this script."
 fi
 
 echo
