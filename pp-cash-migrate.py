@@ -88,9 +88,13 @@ def main():
 
     # column list for the copy (everything except the rowid PK)
     cols = [r[1] for r in q(db, key, "PRAGMA table_info(transactions);") if r[1] != "rowid"]
-    overrides = {  # flatten + retarget + tag
+    # Flatten + retarget + tag. Match MoneyMoney's conventions: identifier and the
+    # ref fields are NEVER NULL (MoneyMoney does stringWithUTF8String: on them and
+    # crashes on NULL). identifier='' , reverse_key=0, and split_key is set to the
+    # row's own rowid right after insert (self = "not a split").
+    overrides = {
         "local_account_key": "{new}", "kref": f"'{MARKER}'",
-        "splitted": "0", "split_key": "NULL", "reverse_key": "NULL", "identifier": "NULL",
+        "splitted": "0", "split_key": "0", "reverse_key": "0", "identifier": "''",
     }
 
     # discover (old manual account) -> (Verrechnung account) pairs
@@ -143,6 +147,8 @@ def main():
         select = ",".join(overrides.get(c, c).format(new=new_ak) for c in cols)
         stmts.append(f"INSERT INTO transactions ({','.join(cols)}) SELECT {select} "
                      f"FROM transactions WHERE {src_where(old_ak)} AND {not_dup(new_ak)};")
+        stmts.append(f"UPDATE transactions SET split_key=rowid "
+                     f"WHERE local_account_key={new_ak} AND kref='{MARKER}' AND split_key=0;")
 
     sql = "BEGIN;\n" + "\n".join(stmts) + "\nCOMMIT;\n"
     if dry:
