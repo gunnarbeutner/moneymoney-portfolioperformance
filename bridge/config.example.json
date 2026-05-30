@@ -1,0 +1,9 @@
+{
+  "file": "~/mmpp/Portfolio.portfolio",
+  "port": 9000,
+  "skipEmpty": true,
+  "skipRetired": true,
+  "includeAccounts": false,
+  "keychainService": "de.beutner.pp-bridge",
+  "certSHA256": "<set by installer: openssl x509 -in cert.pem -outform DER | shasum -a 256>"
+}

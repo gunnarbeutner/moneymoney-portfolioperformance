@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+#
+# Installs the PortfolioPerformance -> MoneyMoney sync:
+#   1. compiles the Swift helper (pp-bridge)
+#   2. generates a localhost TLS cert + token and stores them in the KEYCHAIN
+#      (MoneyMoney is HTTPS-only; no secrets are written to disk)
+#   3. creates a config (no secrets) if none exists
+#   4. installs + starts a launchd agent (runs at login, restarts on crash)
+#   5. copies the Lua extension into MoneyMoney's Extensions folder
+#
+# Re-running is safe (idempotent). Override the PP file with:
+#   PP_FILE="/path/to/Your.portfolio" ./install.sh
+#
+set -euo pipefail
+
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+LABEL="de.beutner.pp-bridge"        # launchd label + keychain service/label
+APPSUP="$HOME/Library/Application Support/pp-bridge"
+BIN="$APPSUP/pp-bridge"
+CONFIG_DIR="$HOME/.config/pp-bridge"
+CONFIG="$CONFIG_DIR/config.json"
+LOG="$APPSUP/pp-bridge.log"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+CERT="$APPSUP/cert.pem"             # public certificate only (no key on disk)
+KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
+
+say() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33mwarning:\033[0m %s\n' "$*"; }
+
+# --- 1. compile -------------------------------------------------------------
+say "Compiling pp-bridge (Swift)..."
+mkdir -p "$APPSUP"
+swiftc -O "$REPO/bridge/pp-bridge.swift" -o "$BIN"
+say "Built $BIN"
+
+# --- 2. TLS cert + token in the keychain ------------------------------------
+# MoneyMoney's Connection() is HTTPS-only, so the helper must serve TLS with a
+# certificate macOS trusts. The cert+private key (as an identity) and the auth
+# token live in the login keychain; only the public cert is written to disk.
+if ! security find-certificate -c "$LABEL" "$KEYCHAIN" >/dev/null 2>&1; then
+  say "Generating self-signed TLS certificate for 127.0.0.1..."
+  TMP="$(mktemp -d)"
+  openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+    -keyout "$TMP/key.pem" -out "$CERT" \
+    -subj "/CN=$LABEL" \
+    -addext "subjectAltName=IP:127.0.0.1,DNS:localhost" \
+    -addext "basicConstraints=critical,CA:true" \
+    -addext "keyUsage=critical,digitalSignature,keyCertSign" \
+    -addext "extendedKeyUsage=serverAuth" >/dev/null 2>&1
+  openssl pkcs12 -export -inkey "$TMP/key.pem" -in "$CERT" -out "$TMP/identity.p12" \
+    -passout "pass:tmp" -name "$LABEL" -legacy >/dev/null 2>&1
+
+  say "Importing identity into the login keychain..."
+  # -A: any application may use the key without a prompt (keeps the background
+  #     agent prompt-free across rebuilds; equivalent exposure to a 0600 file).
+  security import "$TMP/identity.p12" -k "$KEYCHAIN" -P "tmp" -A >/dev/null
+
+  say "Trusting the certificate — approve the keychain dialog that appears..."
+  security add-trusted-cert -r trustRoot -k "$KEYCHAIN" "$CERT"
+
+  rm -rf "$TMP"
+  say "Certificate installed + trusted (private key only in keychain)."
+else
+  say "Reusing existing keychain certificate '$LABEL'"
+fi
+
+# Ensure the public cert is on disk (for curl verification + uninstall) and
+# record its exact DER SHA-256 so the helper selects precisely THIS certificate
+# (not some other cert that happens to share a common name).
+security find-certificate -c "$LABEL" -p "$KEYCHAIN" > "$CERT"
+CERT_SHA="$(openssl x509 -in "$CERT" -outform DER | shasum -a 256 | awk '{print $1}')"
+
+# Token (generic password). Created once; reused on later runs.
+if ! security find-generic-password -s "$LABEL" -a token "$KEYCHAIN" >/dev/null 2>&1; then
+  TOKEN="$(openssl rand -hex 24)"
+  security add-generic-password -s "$LABEL" -a token -w "$TOKEN" -A -U "$KEYCHAIN"
+  say "Stored auth token in keychain."
+else
+  say "Reusing existing keychain token."
+fi
+TOKEN="$(security find-generic-password -s "$LABEL" -a token -w "$KEYCHAIN")"
+
+# --- 3. config (no secrets) -------------------------------------------------
+mkdir -p "$CONFIG_DIR"
+PP_FILE="${PP_FILE:-$REPO/Portfolio.portfolio}"
+if [[ ! -f "$CONFIG" ]]; then
+  if [[ ! -f "$PP_FILE" ]]; then
+    warn "PP file not found at: $PP_FILE"
+    warn "Set PP_FILE=/path/to/Your.portfolio and re-run, or edit $CONFIG afterwards."
+  fi
+  cat > "$CONFIG" <<JSON
+{
+  "file": "$PP_FILE",
+  "port": 9000,
+  "skipEmpty": true,
+  "skipRetired": true,
+  "includeAccounts": false,
+  "keychainService": "$LABEL",
+  "certSHA256": "$CERT_SHA"
+}
+JSON
+  chmod 600 "$CONFIG"
+  say "Created $CONFIG"
+else
+  # Migrate configs from older versions: strip any plaintext secrets that used
+  # to live here (now in the keychain) and ensure keychainService is set.
+  removed="$(/usr/bin/python3 - "$CONFIG" "$LABEL" "$CERT_SHA" <<'PY'
+import json, sys, os
+path = os.path.expanduser(sys.argv[1]); c = json.load(open(path))
+removed = [k for k in ("token", "tlsIdentity", "tlsPassword") if k in c]
+for k in removed: c.pop(k)
+c["keychainService"] = sys.argv[2]
+c["certSHA256"] = sys.argv[3]
+json.dump(c, open(path, "w"), indent=2)
+print(",".join(removed))
+PY
+)"
+  if [[ -n "$removed" ]]; then
+    say "Migrated $CONFIG — moved plaintext secrets to the keychain (removed: $removed)"
+  else
+    say "Config $CONFIG already up to date"
+  fi
+fi
+
+PORT="$(/usr/bin/python3 -c 'import json,os;print(json.load(open(os.path.expanduser("'"$CONFIG"'")))["port"])')"
+
+# --- 4. launchd agent -------------------------------------------------------
+say "Installing launchd agent..."
+mkdir -p "$HOME/Library/LaunchAgents"
+sed -e "s|__BIN__|$BIN|g" \
+    -e "s|__CONFIG__|$CONFIG|g" \
+    -e "s|__LOG__|$LOG|g" \
+    "$REPO/install/de.beutner.pp-bridge.plist.template" > "$PLIST"
+
+launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+launchctl bootstrap "gui/$(id -u)" "$PLIST"
+launchctl kickstart -k "gui/$(id -u)/$LABEL" 2>/dev/null || true
+say "Agent loaded ($PLIST)"
+
+# --- 5. MoneyMoney extension ------------------------------------------------
+EXT_SANDBOX="$HOME/Library/Containers/com.moneymoney-app.retail/Data/Library/Application Support/MoneyMoney/Extensions"
+EXT_DIRECT="$HOME/Library/Application Support/MoneyMoney/Extensions"
+if [[ -d "$EXT_SANDBOX" ]]; then EXT="$EXT_SANDBOX"
+elif [[ -d "$EXT_DIRECT" ]]; then EXT="$EXT_DIRECT"
+else EXT=""; fi
+
+if [[ -n "$EXT" ]]; then
+  cp "$REPO/PortfolioPerformance.lua" "$EXT/PortfolioPerformance.lua"
+  say "Installed extension to: $EXT"
+else
+  warn "MoneyMoney Extensions folder not found."
+  warn "In MoneyMoney: Help -> Show Database in Finder, open the Extensions folder,"
+  warn "then copy $REPO/PortfolioPerformance.lua into it."
+fi
+
+# --- summary ----------------------------------------------------------------
+echo
+say "Verifying helper is up (HTTPS)..."
+sleep 1
+if curl -fsS --cacert "$CERT" "https://127.0.0.1:$PORT/health" \
+        -H "Authorization: Bearer $TOKEN" >/dev/null 2>&1; then
+  say "Helper responding on https://127.0.0.1:$PORT"
+else
+  warn "Helper not responding yet. Check the log: $LOG"
+fi
+
+echo
+echo "──────────────────────────────────────────────────────────────"
+echo " Setup complete. In MoneyMoney:  Add account -> PortfolioPerformance"
+echo "   Username:  https://127.0.0.1:$PORT"
+echo "   Password:  $TOKEN"
+echo
+echo " The extension is unsigned. If it doesn't appear, disable extension"
+echo " signature verification: MoneyMoney -> Settings -> Extensions, turn off"
+echo " the signature check, then restart MoneyMoney."
+echo "──────────────────────────────────────────────────────────────"

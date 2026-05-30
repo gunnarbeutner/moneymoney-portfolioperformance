@@ -1,0 +1,34 @@
+# --- Personal data — NEVER commit -------------------------------------------
+# Your PortfolioPerformance file holds real financial data.
+*.portfolio
+*.portfolio.bak
+Portfolio.*.backup
+
+# --- Secrets / certificates (these live in the keychain / ~ at runtime, but
+#     guard against accidentally generating or copying them into the repo) ----
+*.p12
+*.pem
+*.key
+config.json
+
+# --- Build artifacts --------------------------------------------------------
+# Compiled Swift helper (built into ~/Library/Application Support by the installer)
+bridge/pp-bridge
+*.o
+*.dSYM/
+.build/
+.swiftpm/
+DerivedData/
+
+# --- macOS ------------------------------------------------------------------
+.DS_Store
+.AppleDouble
+._*
+.Spotlight-V100
+.Trashes
+
+# --- Editors ----------------------------------------------------------------
+*.swp
+*~
+.idea/
+.vscode/
