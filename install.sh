@@ -25,21 +25,21 @@ PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 CERT="$APPSUP/cert.pem"             # public certificate only (no key on disk)
 KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
 
-say() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
+note() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33mwarning:\033[0m %s\n' "$*"; }
 
 # --- 1. compile -------------------------------------------------------------
-say "Compiling pp-bridge (Swift)..."
+note "Compiling pp-bridge (Swift)..."
 mkdir -p "$APPSUP"
 swiftc -O "$REPO/pp-bridge.swift" -o "$BIN"
-say "Built $BIN"
+note "Built $BIN"
 
 # --- 2. TLS cert + token in the keychain ------------------------------------
 # MoneyMoney's Connection() is HTTPS-only, so the helper must serve TLS with a
 # certificate macOS trusts. The cert+private key (as an identity) and the auth
 # token live in the login keychain; only the public cert is written to disk.
 if ! security find-certificate -c "$LABEL" "$KEYCHAIN" >/dev/null 2>&1; then
-  say "Generating self-signed TLS certificate for 127.0.0.1..."
+  note "Generating self-signed TLS certificate for 127.0.0.1..."
   TMP="$(mktemp -d)"
   openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
     -keyout "$TMP/key.pem" -out "$CERT" \
@@ -51,18 +51,18 @@ if ! security find-certificate -c "$LABEL" "$KEYCHAIN" >/dev/null 2>&1; then
   openssl pkcs12 -export -inkey "$TMP/key.pem" -in "$CERT" -out "$TMP/identity.p12" \
     -passout "pass:tmp" -name "$LABEL" -legacy >/dev/null 2>&1
 
-  say "Importing identity into the login keychain..."
+  note "Importing identity into the login keychain..."
   # -A: any application may use the key without a prompt (keeps the background
   #     agent prompt-free across rebuilds; equivalent exposure to a 0600 file).
   security import "$TMP/identity.p12" -k "$KEYCHAIN" -P "tmp" -A >/dev/null
 
-  say "Trusting the certificate — approve the keychain dialog that appears..."
+  note "Trusting the certificate — approve the keychain dialog that appears..."
   security add-trusted-cert -r trustRoot -k "$KEYCHAIN" "$CERT"
 
   rm -rf "$TMP"
-  say "Certificate installed + trusted (private key only in keychain)."
+  note "Certificate installed + trusted (private key only in keychain)."
 else
-  say "Reusing existing keychain certificate '$LABEL'"
+  note "Reusing existing keychain certificate '$LABEL'"
 fi
 
 # Ensure the public cert is on disk (for curl verification + uninstall) and
@@ -75,9 +75,9 @@ CERT_SHA="$(openssl x509 -in "$CERT" -outform DER | shasum -a 256 | awk '{print 
 if ! security find-generic-password -s "$LABEL" -a token "$KEYCHAIN" >/dev/null 2>&1; then
   TOKEN="$(openssl rand -hex 24)"
   security add-generic-password -s "$LABEL" -a token -w "$TOKEN" -A -U "$KEYCHAIN"
-  say "Stored auth token in keychain."
+  note "Stored auth token in keychain."
 else
-  say "Reusing existing keychain token."
+  note "Reusing existing keychain token."
 fi
 TOKEN="$(security find-generic-password -s "$LABEL" -a token -w "$KEYCHAIN")"
 
@@ -107,7 +107,7 @@ if [[ ! -f "$CONFIG" ]]; then
 }
 JSON
   chmod 600 "$CONFIG"
-  say "Created $CONFIG"
+  note "Created $CONFIG"
 else
   # Existing config: keep secrets in the keychain (strip any legacy plaintext),
   # refresh keychainService/certSHA256, and update the file path if PP_FILE set.
@@ -124,19 +124,19 @@ print("; ".join(notes))
 PY
 )"
   if [[ -n "$changes" ]]; then
-    say "Updated $CONFIG ($changes)"
+    note "Updated $CONFIG ($changes)"
   else
-    say "Config $CONFIG already up to date"
+    note "Config $CONFIG already up to date"
   fi
 fi
 
 PORT="$(/usr/bin/python3 -c 'import json,os;print(json.load(open(os.path.expanduser("'"$CONFIG"'")))["port"])')"
 PP_USED="$(/usr/bin/python3 -c 'import json,os;print(json.load(open(os.path.expanduser("'"$CONFIG"'")))["file"])')"
-say "Syncing PortfolioPerformance file: $PP_USED"
+note "Syncing PortfolioPerformance file: $PP_USED"
 [[ -f "$PP_USED" ]] || warn "  (that file does not currently exist — edit $CONFIG to fix the path)"
 
 # --- 4. launchd agent -------------------------------------------------------
-say "Installing launchd agent..."
+note "Installing launchd agent..."
 mkdir -p "$HOME/Library/LaunchAgents"
 sed -e "s|__BIN__|$BIN|g" \
     -e "s|__CONFIG__|$CONFIG|g" \
@@ -146,7 +146,7 @@ sed -e "s|__BIN__|$BIN|g" \
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$PLIST"
 launchctl kickstart -k "gui/$(id -u)/$LABEL" 2>/dev/null || true
-say "Agent loaded ($PLIST)"
+note "Agent loaded ($PLIST)"
 
 # --- 5. MoneyMoney extension ------------------------------------------------
 EXT_SANDBOX="$HOME/Library/Containers/com.moneymoney-app.retail/Data/Library/Application Support/MoneyMoney/Extensions"
@@ -157,7 +157,7 @@ else EXT=""; fi
 
 if [[ -n "$EXT" ]]; then
   cp "$REPO/PortfolioPerformance.lua" "$EXT/PortfolioPerformance.lua"
-  say "Installed extension to: $EXT"
+  note "Installed extension to: $EXT"
 else
   warn "MoneyMoney Extensions folder not found."
   warn "In MoneyMoney: Help -> Show Database in Finder, open the Extensions folder,"
@@ -166,14 +166,14 @@ fi
 
 # --- summary ----------------------------------------------------------------
 echo
-say "Verifying helper is up (HTTPS)..."
+note "Verifying helper is up (HTTPS)..."
 # On first launch the freshly built (unsigned) binary asks the keychain for
 # permission to use the TLS private key — a system prompt you must approve. The
 # helper blocks on that until you respond, so poll for a while instead of
 # checking once: this gives you time to click the dialog. Tell the user to pick
 # "Always Allow" so the agent is added to the key's ACL and won't prompt again on
 # later restarts (plain "Allow" grants this launch only and re-prompts next time).
-say "  (macOS may ask to use the TLS key — click \"Always Allow\" so it won't ask again)"
+note "  (macOS may ask to use the TLS key — click \"Always Allow\" so it won't ask again)"
 deadline=$((SECONDS + 60))
 ok=0
 while (( SECONDS < deadline )); do
@@ -184,7 +184,7 @@ while (( SECONDS < deadline )); do
   sleep 1
 done
 if (( ok )); then
-  say "Helper responding on https://127.0.0.1:$PORT"
+  note "Helper responding on https://127.0.0.1:$PORT"
 else
   warn "Helper not responding after 60s. Check the log: $LOG"
   warn "If a keychain prompt is still open, click \"Always Allow\", then re-run this script."
