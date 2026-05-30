@@ -25,7 +25,10 @@ they can only make HTTP requests. So a Lua extension alone *cannot* read your
 
 2. **`PortfolioPerformance.lua`** — the MoneyMoney Web Banking extension. It
    fetches that JSON and maps each PP **portfolio** to a MoneyMoney
-   `AccountTypePortfolio` (stock account), with every holding as a security.
+   `AccountTypePortfolio` (stock account), with every holding as a security, plus
+   a companion ledger account (`<name> (Verrechnung)`) holding that portfolio's
+   buy/sell/dividend transactions — MoneyMoney portfolio accounts can't hold
+   transactions themselves, so the trades live in a separate account.
 
 ## Install
 
@@ -72,6 +75,7 @@ keychain.
 | `skipEmpty` | `true` | Hide portfolios with no current holdings |
 | `skipRetired` | `true` | Hide retired/archived portfolios |
 | `includeAccounts` | `false` | Also expose PP cash accounts (as `AccountTypeOther`) |
+| `includeTransactions` | `true` | For each portfolio, also expose a companion ledger account (`<name> (Verrechnung)`) holding its buy/sell/dividend transactions |
 | `keychainService` | `de.beutner.pp-bridge` | Keychain service/label for the token + TLS identity |
 | `certSHA256` | — | DER SHA-256 of our cert (required). The helper loads **only** the keychain identity with this exact fingerprint — never by label/CN — so it can't grab an unrelated identity (e.g. an Apple Developer cert). Set by the installer. |
 

@@ -4,6 +4,7 @@
   "skipEmpty": true,
   "skipRetired": true,
   "includeAccounts": false,
+  "includeTransactions": true,
   "keychainService": "de.beutner.pp-bridge",
   "certSHA256": "<set by installer: openssl x509 -in cert.pem -outform DER | shasum -a 256>"
 }

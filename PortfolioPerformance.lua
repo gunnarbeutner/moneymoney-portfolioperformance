@@ -95,8 +95,23 @@ function RefreshAccount (account, since)
       }
     end
     return { securities = securities }
+  elseif entry["kind"] == "transactions" then
+    -- companion ledger: the portfolio's buys/sells/dividends as transactions
+    local txns = {}
+    for _, t in ipairs(entry["transactions"] or {}) do
+      txns[#txns + 1] = {
+        bookingDate = t["date"],          -- POSIX timestamp
+        valueDate   = t["date"],
+        amount      = t["amount"],         -- signed (buys negative, sells/dividends positive)
+        currency    = entry["currency"],
+        name        = t["type"],           -- e.g. "Kauf", "Verkauf", "Dividende"
+        purpose     = t["purpose"],
+        booked      = true
+      }
+    end
+    return { balance = entry["balance"], transactions = txns }
   else
-    -- cash account: report the balance, no transactions
+    -- plain cash account (only present if the helper has includeAccounts = true)
     return { balance = entry["balance"], transactions = {} }
   end
 end

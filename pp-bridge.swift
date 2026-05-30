@@ -26,6 +26,7 @@ struct Config {
     var skipEmpty: Bool = true       // hide portfolios with no current holdings
     var skipRetired: Bool = true     // hide retired (archived) portfolios
     var includeAccounts: Bool = false // also expose cash accounts (off by default)
+    var includeTransactions: Bool = true // emit a per-portfolio trade ledger account
     var keychainService: String = "de.beutner.pp-bridge" // keychain item service/label
     var certSHA256: String = ""      // DER SHA-256 of our cert (required; exact match)
 }
@@ -45,6 +46,7 @@ func loadConfig(_ path: String) -> Config {
     if let b = obj["skipEmpty"] as? Bool { c.skipEmpty = b }
     if let b = obj["skipRetired"] as? Bool { c.skipRetired = b }
     if let b = obj["includeAccounts"] as? Bool { c.includeAccounts = b }
+    if let b = obj["includeTransactions"] as? Bool { c.includeTransactions = b }
     if let s = obj["keychainService"] as? String, !s.isEmpty { c.keychainService = s }
     guard let sha = obj["certSHA256"] as? String, !sha.isEmpty else {
         FileHandle.standardError.write("pp-bridge: config is missing required \"certSHA256\" key\n".data(using: .utf8)!)
@@ -94,10 +96,26 @@ func keychainIdentity(sha256Hex: String) -> sec_identity_t? {
         var identity: SecIdentity?
         if SecIdentityCreateWithCertificate(nil, cert, &identity) == errSecSuccess,
            let identity = identity {
+            warmUpPrivateKey(identity)            // force any keychain prompt now, at startup
             return sec_identity_create(identity)  // accesses only OUR key (ACL-granted)
         }
     }
     return nil
+}
+
+// Exercise the private key once at startup with a throwaway signature. Creating
+// the identity doesn't touch the key — only the TLS handshake does — so without
+// this the keychain authorization prompt (shown for each freshly built, unsigned
+// binary) would appear on MoneyMoney's first connection. Doing it here moves the
+// prompt to install/restart time instead.
+func warmUpPrivateKey(_ identity: SecIdentity) {
+    var priv: SecKey?
+    guard SecIdentityCopyPrivateKey(identity, &priv) == errSecSuccess, let priv = priv else { return }
+    var err: Unmanaged<CFError>?
+    _ = SecKeyCreateSignature(priv, .rsaSignatureMessagePKCS1v15SHA256,
+                              Data("pp-bridge-warmup".utf8) as CFData, &err)
+    err?.release()
+    log("TLS private key ready")
 }
 
 // Load a PKCS#12 (.p12) into a sec_identity_t for TLS. MoneyMoney's Connection
@@ -246,12 +264,42 @@ struct Security {
     let priceDate: Int64?    // epoch day
 }
 
+struct TxOut {
+    let date: Int64          // epoch seconds (UTC)
+    let type: String         // display label, e.g. "Kauf"
+    let amount: Double       // signed cash effect (buys negative, sells/dividends positive)
+    let securityName: String?
+    let shares: Double
+    let note: String?
+}
+
 struct PortfolioOut {
     let uuid: String
     let name: String
     let currency: String
     let retired: Bool
     var positions: [(sec: Security, shares: Double)]
+    var transactions: [TxOut] = []
+}
+
+// Label + cash-effect sign for a PP transaction type, or nil for types that
+// don't belong on a per-portfolio ledger (pure cash: DEPOSIT/REMOVAL/CASH_TRANSFER).
+func txMeta(_ type: Int) -> (label: String, sign: Double)? {
+    switch type {
+    case 0:  return ("Kauf", -1)                 // PURCHASE
+    case 1:  return ("Verkauf", 1)               // SALE
+    case 2:  return ("Einlieferung", -1)         // INBOUND_DELIVERY (value as cost basis)
+    case 3:  return ("Auslieferung", 1)          // OUTBOUND_DELIVERY
+    case 4:  return ("Übertrag", 0)              // SECURITY_TRANSFER (no cash)
+    case 8:  return ("Dividende", 1)             // DIVIDEND
+    case 9:  return ("Zinsen", 1)                // INTEREST
+    case 10: return ("Zinsbelastung", -1)        // INTEREST_CHARGE
+    case 11: return ("Steuer", -1)               // TAX
+    case 12: return ("Steuererstattung", 1)      // TAX_REFUND
+    case 13: return ("Gebühr", -1)               // FEE
+    case 14: return ("Gebührenerstattung", 1)    // FEE_REFUND
+    default: return nil                          // DEPOSIT / REMOVAL / CASH_TRANSFER
+    }
 }
 
 struct AccountOut {
@@ -321,9 +369,33 @@ func parsePortfolio(_ raw: Data) throws -> Parsed {
     }
 
     // Holdings & balances from transactions (field 5). Refs are by UUID.
+    let txns = client.msgs(5)
+
+    // A security -> portfolio map, so dividends/taxes (which carry a security
+    // but no portfolio) can be attributed to the right portfolio's ledger.
+    var secToPortfolio: [String: String] = [:]
+    for t in txns {
+        if let port = t.str(4), let sec = t.str(14) { secToPortfolio[sec] = port }
+    }
+    // Per-portfolio cash ledger (buys/sells/dividends/...).
+    var portfolioTxns: [String: [TxOut]] = [:]
+    for t in txns {
+        let type = Int(t.int(2) ?? 0)
+        guard let meta = txMeta(type) else { continue }
+        guard let port = t.str(4) ?? t.str(14).flatMap({ secToPortfolio[$0] }) else { continue }
+        let amt = Double(t.int(11) ?? 0) / MONEY
+        portfolioTxns[port, default: []].append(TxOut(
+            date: timestampSeconds(t.msg(9)) ?? 0,
+            type: meta.label,
+            amount: meta.sign * amt,
+            securityName: t.str(14).flatMap { secByUuid[$0]?.name },
+            shares: Double(t.int(12) ?? 0) / SHARE,
+            note: t.str(13)))
+    }
+
     // shares per (portfolio uuid, security uuid)
     var holdings: [String: [String: Double]] = [:]
-    for t in client.msgs(5) {
+    for t in txns {
         let type = Int(t.int(2) ?? 0)
         let amount = Double(t.int(11) ?? 0) / MONEY
         let shares = Double(t.int(12) ?? 0) / SHARE
@@ -375,6 +447,7 @@ func parsePortfolio(_ raw: Data) throws -> Parsed {
         p.positions.sort { (a, b) in
             (a.shares * (a.sec.price ?? 0)) > (b.shares * (b.sec.price ?? 0))
         }
+        p.transactions = (portfolioTxns[uuid] ?? []).sorted { $0.date > $1.date }
         outPortfolios.append(p)
     }
     return Parsed(baseCurrency: base, portfolios: outPortfolios,
@@ -382,6 +455,12 @@ func parsePortfolio(_ raw: Data) throws -> Parsed {
 }
 
 // MARK: - JSON output
+
+// Format a share quantity without trailing zeros (e.g. 15.0 -> "15", 0.42 -> "0.42").
+func trimShares(_ x: Double) -> String {
+    if x == x.rounded() { return String(Int(x)) }
+    return String(format: "%g", x)
+}
 
 func buildJSON(_ parsed: Parsed, config: Config, generatedAt: String) -> Data {
     func secJSON(_ sec: Security, _ shares: Double) -> [String: Any] {
@@ -402,16 +481,46 @@ func buildJSON(_ parsed: Parsed, config: Config, generatedAt: String) -> Data {
         }
         return o
     }
+    func txJSON(_ t: TxOut) -> [String: Any] {
+        // Build a readable purpose: type + security + share count where relevant.
+        var purpose = t.type
+        if let s = t.securityName {
+            purpose += ": \(s)"
+            if abs(t.shares) > 1e-9 { purpose += " (\(trimShares(t.shares)))" }
+        }
+        if let n = t.note, !n.isEmpty { purpose += " — \(n)" }
+        var o: [String: Any] = [
+            "date": t.date,
+            "type": t.type,
+            "amount": t.amount,
+            "purpose": purpose,
+        ]
+        if let s = t.securityName { o["security"] = s }
+        if abs(t.shares) > 1e-9 { o["shares"] = t.shares }
+        return o
+    }
     var accountsArr: [[String: Any]] = []
     for p in parsed.portfolios {
         if config.skipRetired && p.retired { continue }
-        if config.skipEmpty && p.positions.isEmpty { continue }
-        let secs = p.positions.map { secJSON($0.sec, $0.shares) }
-        let total = secs.reduce(0.0) { $0 + (($1["amount"] as? Double) ?? 0) }
-        accountsArr.append([
-            "id": p.uuid, "name": p.name, "kind": "portfolio",
-            "currency": p.currency, "balance": total, "securities": secs,
-        ])
+        // Stock (holdings) account — hidden when it has no positions if skipEmpty.
+        if !(config.skipEmpty && p.positions.isEmpty) {
+            let secs = p.positions.map { secJSON($0.sec, $0.shares) }
+            let total = secs.reduce(0.0) { $0 + (($1["amount"] as? Double) ?? 0) }
+            accountsArr.append([
+                "id": p.uuid, "name": p.name, "kind": "portfolio",
+                "currency": p.currency, "balance": total, "securities": secs,
+            ])
+        }
+        // Companion ledger account holding this portfolio's trade transactions.
+        if config.includeTransactions && !p.transactions.isEmpty {
+            let txs = p.transactions.map(txJSON)
+            let bal = p.transactions.reduce(0.0) { $0 + $1.amount }
+            accountsArr.append([
+                "id": p.uuid + "-tx", "name": p.name + " (Verrechnung)",
+                "kind": "transactions", "currency": p.currency,
+                "balance": bal, "transactions": txs,
+            ])
+        }
     }
     if config.includeAccounts {
         for a in parsed.accounts {
