@@ -94,18 +94,14 @@ After editing, restart the agent:
 
 ## What gets synced
 
-| PP Portfolio | MoneyMoney account | Value |
-|---|---|---|
-| Crypto Wallet | stock account, 11 securities | €X |
-| Real Estate | stock account, 2 "properties" | €X |
-| Broker Depot | stock account, 5 ETFs | €X |
-| Crypto Wallet 2 | stock account, 1 security | €X |
-
-Empty depots (Bank Depot, Exchange, Broker Depot 2) are hidden by
-`skipEmpty`. Cash accounts are hidden by default (`includeAccounts: false`) —
-your bank already provides those in MoneyMoney. All your held positions are in
-EUR, so no currency conversion is performed; if you later hold a non-EUR
-security, the price is passed through in its own currency via `currencyOfPrice`.
+Each PortfolioPerformance **portfolio** (crypto wallet, real estate, broker
+depot, …) becomes a MoneyMoney securities account listing its holdings
+(quantity × latest price), plus a companion `(Verrechnung)` ledger for its
+transactions. Empty and retired portfolios are hidden via `skipEmpty` /
+`skipRetired`; PP cash accounts are hidden by default (`includeAccounts: false`)
+since your bank already provides those. Holdings in the base currency need no
+conversion; a non-base-currency price is passed through in its own currency via
+`currencyOfPrice`.
 
 ## Historical charts
 
