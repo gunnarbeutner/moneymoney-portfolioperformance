@@ -13,7 +13,7 @@ config.json
 
 # --- Build artifacts --------------------------------------------------------
 # Compiled Swift helper (built into ~/Library/Application Support by the installer)
-bridge/pp-bridge
+/pp-bridge
 *.o
 *.dSYM/
 .build/

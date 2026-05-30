@@ -8,12 +8,13 @@
 #   4. installs + starts a launchd agent (runs at login, restarts on crash)
 #   5. copies the Lua extension into MoneyMoney's Extensions folder
 #
-# Re-running is safe (idempotent). Override the PP file with:
+# On first run you must point it at your PortfolioPerformance file:
 #   PP_FILE="/path/to/Your.portfolio" ./install.sh
+# Re-running is safe (idempotent); PP_FILE is only needed when no config exists.
 #
 set -euo pipefail
 
-REPO="$(cd "$(dirname "$0")/.." && pwd)"
+REPO="$(cd "$(dirname "$0")" && pwd)"
 LABEL="de.beutner.pp-bridge"        # launchd label + keychain service/label
 APPSUP="$HOME/Library/Application Support/pp-bridge"
 BIN="$APPSUP/pp-bridge"
@@ -30,7 +31,7 @@ warn() { printf '\033[1;33mwarning:\033[0m %s\n' "$*"; }
 # --- 1. compile -------------------------------------------------------------
 say "Compiling pp-bridge (Swift)..."
 mkdir -p "$APPSUP"
-swiftc -O "$REPO/bridge/pp-bridge.swift" -o "$BIN"
+swiftc -O "$REPO/pp-bridge.swift" -o "$BIN"
 say "Built $BIN"
 
 # --- 2. TLS cert + token in the keychain ------------------------------------
@@ -82,11 +83,15 @@ TOKEN="$(security find-generic-password -s "$LABEL" -a token -w "$KEYCHAIN")"
 
 # --- 3. config (no secrets) -------------------------------------------------
 mkdir -p "$CONFIG_DIR"
-PP_FILE="${PP_FILE:-$REPO/Portfolio.portfolio}"
 if [[ ! -f "$CONFIG" ]]; then
+  if [[ -z "${PP_FILE:-}" ]]; then
+    warn "No PortfolioPerformance file specified. Re-run with:"
+    warn "  PP_FILE=\"/path/to/Your.portfolio\" $0"
+    exit 1
+  fi
   if [[ ! -f "$PP_FILE" ]]; then
     warn "PP file not found at: $PP_FILE"
-    warn "Set PP_FILE=/path/to/Your.portfolio and re-run, or edit $CONFIG afterwards."
+    exit 1
   fi
   cat > "$CONFIG" <<JSON
 {
@@ -130,7 +135,7 @@ mkdir -p "$HOME/Library/LaunchAgents"
 sed -e "s|__BIN__|$BIN|g" \
     -e "s|__CONFIG__|$CONFIG|g" \
     -e "s|__LOG__|$LOG|g" \
-    "$REPO/install/de.beutner.pp-bridge.plist.template" > "$PLIST"
+    "$REPO/de.beutner.pp-bridge.plist.template" > "$PLIST"
 
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$PLIST"

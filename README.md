@@ -16,7 +16,7 @@ they can only make HTTP requests. So a Lua extension alone *cannot* read your
                             current values
 ```
 
-1. **`bridge/pp-bridge.swift`** — a tiny native helper (Swift, no dependencies).
+1. **`pp-bridge.swift`** — a tiny native helper (Swift, no dependencies).
    It decodes the PortfolioPerformance binary file (`PPPBV1` protobuf, unzipped
    from the `.portfolio` container), computes each portfolio's current holdings ×
    latest price, and serves it as JSON over **HTTPS** on `https://127.0.0.1:9000`.
@@ -30,8 +30,8 @@ they can only make HTTP requests. So a Lua extension alone *cannot* read your
 ## Install
 
 ```bash
-# Point at your PP file (defaults to ./Portfolio.portfolio if omitted)
-PP_FILE="$HOME/path/to/Your.portfolio" ./install/install.sh
+# Point at your PP file (required on first run)
+PP_FILE="$HOME/path/to/Your.portfolio" ./install.sh
 ```
 
 The installer compiles the helper, generates a self-signed TLS certificate and a
@@ -57,7 +57,7 @@ To see the token again later:
 > (MoneyMoney only scans the Extensions folder at launch, so restart it if you
 > copied the file while it was running.)
 
-To remove everything: `./install/uninstall.sh` (add `--purge` to also delete the
+To remove everything: `./uninstall.sh` (add `--purge` to also delete the
 config and compiled binary).
 
 ## Configuration — `~/.config/pp-bridge/config.json`
@@ -128,5 +128,5 @@ that is being explored separately (see the project task list).
   IP-literal host validates against the `IP` SAN and hits the IPv4 loopback the
   helper binds to.
 - Rebuild the helper after editing the Swift source:
-  `swiftc -O bridge/pp-bridge.swift -o "$HOME/Library/Application Support/pp-bridge/pp-bridge"`
+  `swiftc -O pp-bridge.swift -o "$HOME/Library/Application Support/pp-bridge/pp-bridge"`
   then `launchctl kickstart -k gui/$(id -u)/de.beutner.pp-bridge`.
