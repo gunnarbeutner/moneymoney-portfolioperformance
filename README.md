@@ -148,6 +148,31 @@ its `securities_key` via `securities.ident == <PP security name>`; unmatched
 > SQLCipher 4 (key `nopasswd`) and PP file format v69. Per-instrument and overall
 > charts render correctly and **survive account refreshes**.
 
+### `pp-cash-migrate.py` (optional, advanced)
+
+The `(Verrechnung)` ledger holds the PP buys/sells/dividends, so its balance is
+the net cash spent on the portfolio. If you previously tracked the same holdings
+in a *manual* MoneyMoney account, the deposits/withdrawals that funded the trades
+live there. This tool copies those funding transactions into the ledger so it
+reconciles toward €0 (the residual is the true unreconciled amount — fees, crypto
+received without a cash purchase, …).
+
+```bash
+# Quit MoneyMoney first, then:
+python3 pp-cash-migrate.py --dry-run     # preview discovery + SQL
+python3 pp-cash-migrate.py               # apply
+```
+
+- **Automatic pairing:** each `<X> (Verrechnung)` account is matched to the old
+  manual account named `<X>` (no PP UUID). Value-adjustment transactions are
+  excluded by category (`EXCLUDE_CATEGORY`, default `Wertanpassung`); split-child
+  rows are skipped; copies are flattened.
+- **Idempotent:** copies are tagged (`kref="PPMIG"`) and re-runs only add rows not
+  already copied — safe to run repeatedly (e.g. if a refresh reconciles some
+  away). It does **not** make its own backup (it relies on yours), and cannot
+  remove stale copies (MoneyMoney's FTS delete-triggers need a tokenizer the CLI
+  lacks) — restore the backup and re-run for a clean slate.
+
 ## Notes / assumptions
 
 - Built and verified against PortfolioPerformance file format version 69
