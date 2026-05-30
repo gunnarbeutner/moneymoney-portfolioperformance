@@ -529,7 +529,8 @@ func buildJSON(_ parsed: Parsed, config: Config, generatedAt: String) -> Data {
     for p in parsed.portfolios {
         if config.skipRetired && p.retired { continue }
         // Stock (holdings) account — hidden when it has no positions if skipEmpty.
-        if !(config.skipEmpty && p.positions.isEmpty) {
+        let showStock = !(config.skipEmpty && p.positions.isEmpty)
+        if showStock {
             let secs = p.positions.map { secJSON($0.sec, $0.shares) }
             let total = secs.reduce(0.0) { $0 + (($1["amount"] as? Double) ?? 0) }
             accountsArr.append([
@@ -538,10 +539,12 @@ func buildJSON(_ parsed: Parsed, config: Config, generatedAt: String) -> Data {
             ])
         }
         // Companion ledger account holding this portfolio's trade transactions.
-        // Reported balance is 0: it's a pass-through ledger (the funding side of
-        // these trades lives in your real accounts), so the PP net cash flow
-        // isn't a meaningful headline. Use pp-cash-migrate.py to reconcile it.
-        if config.includeTransactions && !p.transactions.isEmpty {
+        // Created whenever the portfolio is shown (or already has transactions) so
+        // it exists for future activity even when currently empty — e.g. a wallet
+        // that only ever received an incoming transfer. Reported balance is 0:
+        // it's a pass-through ledger (the funding side lives in your real
+        // accounts); use pp-cash-migrate.py to reconcile it.
+        if config.includeTransactions && (showStock || !p.transactions.isEmpty) {
             let txs = p.transactions.map(txJSON)
             accountsArr.append([
                 "id": p.uuid + "-tx", "name": p.name + " (Verrechnung)",
