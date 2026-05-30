@@ -538,13 +538,15 @@ func buildJSON(_ parsed: Parsed, config: Config, generatedAt: String) -> Data {
             ])
         }
         // Companion ledger account holding this portfolio's trade transactions.
+        // Reported balance is 0: it's a pass-through ledger (the funding side of
+        // these trades lives in your real accounts), so the PP net cash flow
+        // isn't a meaningful headline. Use pp-cash-migrate.py to reconcile it.
         if config.includeTransactions && !p.transactions.isEmpty {
             let txs = p.transactions.map(txJSON)
-            let bal = p.transactions.reduce(0.0) { $0 + $1.amount }
             accountsArr.append([
                 "id": p.uuid + "-tx", "name": p.name + " (Verrechnung)",
                 "kind": "transactions", "currency": p.currency,
-                "balance": bal, "transactions": txs,
+                "balance": 0, "transactions": txs,
             ])
         }
     }
