@@ -167,12 +167,25 @@ fi
 # --- summary ----------------------------------------------------------------
 echo
 say "Verifying helper is up (HTTPS)..."
-sleep 1
-if curl -fsS --cacert "$CERT" "https://127.0.0.1:$PORT/health" \
-        -H "Authorization: Bearer $TOKEN" >/dev/null 2>&1; then
+# On first launch the freshly built (unsigned) binary asks the keychain for
+# permission to use the TLS private key — a system prompt you must approve. The
+# helper blocks on that until you click "Allow", so poll for a while instead of
+# checking once: this gives you time to respond to the prompt.
+say "  (macOS may ask to allow access to the TLS key — click Allow if prompted)"
+deadline=$((SECONDS + 60))
+ok=0
+while (( SECONDS < deadline )); do
+  if curl -fsS --cacert "$CERT" "https://127.0.0.1:$PORT/health" \
+          -H "Authorization: Bearer $TOKEN" >/dev/null 2>&1; then
+    ok=1; break
+  fi
+  sleep 1
+done
+if (( ok )); then
   say "Helper responding on https://127.0.0.1:$PORT"
 else
-  warn "Helper not responding yet. Check the log: $LOG"
+  warn "Helper not responding after 60s. Check the log: $LOG"
+  warn "If a keychain prompt is still open, approve it, then re-run this script."
 fi
 
 echo

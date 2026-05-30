@@ -91,6 +91,8 @@ function RefreshAccount (account, since)
         currencyOfPrice = s["currency"],
         amount         = s["amount"],
         currencyOfOriginalAmount = s["currency"],
+        purchasePrice  = s["purchasePrice"],            -- Einstandskurs (cost basis/share)
+        currencyOfPurchasePrice = s["purchaseCurrency"],
         tradeTimestamp = s["priceTimestamp"]
       }
     end

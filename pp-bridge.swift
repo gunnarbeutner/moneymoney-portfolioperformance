@@ -278,7 +278,8 @@ struct PortfolioOut {
     let name: String
     let currency: String
     let retired: Bool
-    var positions: [(sec: Security, shares: Double)]
+    // purchase = moving-average cost basis per share (base currency), or nil if unknown.
+    var positions: [(sec: Security, shares: Double, purchase: Double?)]
     var transactions: [TxOut] = []
 }
 
@@ -461,13 +462,69 @@ func parsePortfolio(_ raw: Data) throws -> Parsed {
         }
     }
 
+    // Cost basis per (portfolio uuid, security uuid), in base currency, by moving
+    // average — so a partial sale reduces the basis proportionally, matching the
+    // "Einstandskurs" a broker reports. PP stores a buy's field-11 `amount` as the
+    // total cash that moved (gross, incl. fees+taxes from `units`); the value
+    // attributable to the shares is amount − fee − tax. Sales reduce shares and
+    // basis at the running average; a security transfer carries its basis to the
+    // receiving portfolio. Processed in date order so transfers see a basis that
+    // already exists on the source side.
+    var costBasis: [String: [String: Double]] = [:]   // port -> sec -> total cost
+    var runShares: [String: [String: Double]] = [:]   // port -> sec -> running shares
+    let dated = txns.map { (t: $0, date: timestampSeconds($0.msg(9)) ?? 0) }
+                    .sorted { $0.date < $1.date }
+    for e in dated {
+        let t = e.t
+        let type = Int(t.int(2) ?? 0)
+        guard let sec = t.str(14) else { continue }
+        let qty = Double(t.int(12) ?? 0) / SHARE
+        let amt = Double(t.int(11) ?? 0) / MONEY
+        var fee = 0.0, tax = 0.0
+        for u in t.msgs(15) {
+            let ua = Double(u.int(2) ?? 0) / MONEY
+            switch Int(u.int(1) ?? 0) { case 2: fee += ua; case 1: tax += ua; default: break }
+        }
+        func avg(_ port: String) -> Double {
+            let s = runShares[port]?[sec] ?? 0
+            return s > 1e-12 ? (costBasis[port]?[sec] ?? 0) / s : 0
+        }
+        switch type {
+        case 0, 2:  // PURCHASE, INBOUND_DELIVERY — share cost = cash paid minus fees/taxes
+            guard let port = t.str(4) else { continue }
+            costBasis[port, default: [:]][sec, default: 0] += (amt - fee - tax)
+            runShares[port, default: [:]][sec, default: 0] += qty
+        case 1, 3:  // SALE, OUTBOUND_DELIVERY — drop basis at the running average
+            guard let port = t.str(4) else { continue }
+            let a = avg(port)
+            costBasis[port, default: [:]][sec, default: 0] -= a * qty
+            runShares[port, default: [:]][sec, default: 0] -= qty
+        case 4:     // SECURITY_TRANSFER — move basis with the shares
+            guard let port = t.str(4) else { continue }
+            let a = avg(port)
+            costBasis[port, default: [:]][sec, default: 0] -= a * qty
+            runShares[port, default: [:]][sec, default: 0] -= qty
+            if let oport = t.str(6) {
+                costBasis[oport, default: [:]][sec, default: 0] += a * qty
+                runShares[oport, default: [:]][sec, default: 0] += qty
+            }
+        default: break
+        }
+    }
+
     // Assemble portfolios with positions in original order.
     var outPortfolios: [PortfolioOut] = []
     for uuid in portfolioOrder {
         guard var p = portfolios[uuid] else { continue }
         let held = holdings[uuid] ?? [:]
         for (su, sh) in held where abs(sh) > 1e-9 {
-            if let sec = secByUuid[su] { p.positions.append((sec, sh)) }
+            if let sec = secByUuid[su] {
+                // Per-share purchase price; only when we have a positive cost basis
+                // (avoids showing a fake 100% gain for airdrops / unfunded holdings).
+                let cost = costBasis[uuid]?[su] ?? 0
+                let pp = cost > 1e-6 ? cost / sh : nil
+                p.positions.append((sec, sh, pp))
+            }
         }
         // sort positions by descending value (nicer display)
         p.positions.sort { (a, b) in
@@ -489,7 +546,7 @@ func trimShares(_ x: Double) -> String {
 }
 
 func buildJSON(_ parsed: Parsed, config: Config, generatedAt: String) -> Data {
-    func secJSON(_ sec: Security, _ shares: Double) -> [String: Any] {
+    func secJSON(_ sec: Security, _ shares: Double, _ purchase: Double?) -> [String: Any] {
         let price = sec.price ?? 0
         var o: [String: Any] = [
             "name": sec.name,
@@ -504,6 +561,14 @@ func buildJSON(_ parsed: Parsed, config: Config, generatedAt: String) -> Data {
         if let d = sec.priceDate {
             o["priceDate"] = epochDayToISO(d)
             o["priceTimestamp"] = d * 86400   // POSIX seconds (UTC midnight of the quote day)
+        }
+        // Cost basis per share ("Einstandskurs"), so MoneyMoney can show gain/loss.
+        // It's derived from PP's cash transactions and so is in the base currency;
+        // only emit it when the security is priced in that same currency, otherwise
+        // MoneyMoney would compare an EUR purchase price against a foreign `price`.
+        if let pp = purchase, (sec.currency ?? parsed.baseCurrency) == parsed.baseCurrency {
+            o["purchasePrice"] = pp
+            o["purchaseCurrency"] = parsed.baseCurrency
         }
         return o
     }
@@ -531,7 +596,7 @@ func buildJSON(_ parsed: Parsed, config: Config, generatedAt: String) -> Data {
         // Stock (holdings) account — hidden when it has no positions if skipEmpty.
         let showStock = !(config.skipEmpty && p.positions.isEmpty)
         if showStock {
-            let secs = p.positions.map { secJSON($0.sec, $0.shares) }
+            let secs = p.positions.map { secJSON($0.sec, $0.shares, $0.purchase) }
             let total = secs.reduce(0.0) { $0 + (($1["amount"] as? Double) ?? 0) }
             accountsArr.append([
                 "id": p.uuid, "name": p.name, "kind": "portfolio",
