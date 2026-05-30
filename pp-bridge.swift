@@ -378,19 +378,45 @@ func parsePortfolio(_ raw: Data) throws -> Parsed {
         if let port = t.str(4), let sec = t.str(14) { secToPortfolio[sec] = port }
     }
     // Per-portfolio cash ledger (buys/sells/dividends/...).
+    // PP stores a transaction's `amount` as the NET cash that moved, with fees
+    // and taxes broken out in `units` (PTransactionUnit: type 1=TAX, 2=FEE).
+    // We itemise: the trade line carries the GROSS value and separate Gebühr/
+    // Steuer lines carry the deductions, so the three sum back to PP's net.
     var portfolioTxns: [String: [TxOut]] = [:]
     for t in txns {
         let type = Int(t.int(2) ?? 0)
         guard let meta = txMeta(type) else { continue }
         guard let port = t.str(4) ?? t.str(14).flatMap({ secToPortfolio[$0] }) else { continue }
         let amt = Double(t.int(11) ?? 0) / MONEY
+        let date = timestampSeconds(t.msg(9)) ?? 0
+        let secName = t.str(14).flatMap { secByUuid[$0]?.name }
+        let shares = Double(t.int(12) ?? 0) / SHARE
+        let note = t.str(13)
+
+        var fee = 0.0, tax = 0.0
+        for u in t.msgs(15) {
+            let ua = Double(u.int(2) ?? 0) / MONEY
+            switch Int(u.int(1) ?? 0) {
+            case 2: fee += ua     // FEE
+            case 1: tax += ua     // TAX
+            default: break        // GROSS_VALUE — derived below
+            }
+        }
+        // Net (signed) = main + (−fee) + (−tax)  ⇒  main = sign·amount + fee + tax.
+        let mainAmount = meta.sign * amt + fee + tax
         portfolioTxns[port, default: []].append(TxOut(
-            date: timestampSeconds(t.msg(9)) ?? 0,
-            type: meta.label,
-            amount: meta.sign * amt,
-            securityName: t.str(14).flatMap { secByUuid[$0]?.name },
-            shares: Double(t.int(12) ?? 0) / SHARE,
-            note: t.str(13)))
+            date: date, type: meta.label, amount: mainAmount,
+            securityName: secName, shares: shares, note: note))
+        if fee != 0 {
+            portfolioTxns[port, default: []].append(TxOut(
+                date: date, type: "Gebühr", amount: -fee,
+                securityName: secName, shares: 0, note: note))
+        }
+        if tax != 0 {
+            portfolioTxns[port, default: []].append(TxOut(
+                date: date, type: "Steuer", amount: -tax,
+                securityName: secName, shares: 0, note: note))
+        }
     }
 
     // shares per (portfolio uuid, security uuid)
