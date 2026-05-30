@@ -150,6 +150,27 @@ def main():
         stmts.append(f"UPDATE transactions SET split_key=rowid "
                      f"WHERE local_account_key={new_ak} AND kref='{MARKER}' AND split_key=0;")
 
+        # Reconcile the account's history with the funding now present:
+        #  - balance_chart stores per-date deltas (MoneyMoney accumulates them and
+        #    anchors the curve to the stored headline balance), so rebuild it from
+        #    ALL the account's transactions;
+        #  - the headline balance is the extension-reported PP net, so rewrite it to
+        #    the reconciled total (PP transactions + all funding) in MoneyMoney's own
+        #    ASCII format. Both are overwritten on the next refresh — re-run to redo.
+        pp_sum = float(q(db, key, f"SELECT coalesce(round(sum(amount),2),0) FROM transactions "
+                                  f"WHERE local_account_key={new_ak} AND coalesce(kref,'')!='{MARKER}';")[0][0])
+        crow = q(db, key, f"SELECT coalesce(currency,'EUR') FROM accounts WHERE rowid={new_ak};")
+        ccy = crow[0][0] if crow else "EUR"
+        reconciled = round(pp_sum + float(total), 2)
+        stmts.append(f"DELETE FROM balance_chart WHERE account_key={new_ak};")
+        stmts.append(f"INSERT INTO balance_chart (account_key,currency,timestamp,balance) "
+                     f"SELECT {new_ak}, coalesce(currency,'{ccy}'), timestamp, sum(amount) "
+                     f"FROM transactions WHERE local_account_key={new_ak} GROUP BY timestamp, currency;")
+        valstr = f"{reconciled:.6f}"
+        blob = f"{len(valstr)}:{valstr},{len(ccy)}:{ccy},"
+        stmts.append(f"UPDATE accounts SET balances=X'{blob.encode().hex()}' WHERE rowid={new_ak};")
+        print(f"      reconciled balance {reconciled} {ccy}; balance_chart rebuilt")
+
     sql = "BEGIN;\n" + "\n".join(stmts) + "\nCOMMIT;\n"
     if dry:
         print("\n--dry-run: SQL that would run:\n")
