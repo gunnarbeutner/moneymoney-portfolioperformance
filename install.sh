@@ -82,15 +82,17 @@ fi
 TOKEN="$(security find-generic-password -s "$LABEL" -a token -w "$KEYCHAIN")"
 
 # --- 3. config (no secrets) -------------------------------------------------
+# PP_FILE, when given, always sets/updates the synced file path (fresh OR
+# existing config). It is only *required* when there is no config yet.
 mkdir -p "$CONFIG_DIR"
+if [[ -n "${PP_FILE:-}" && ! -f "$PP_FILE" ]]; then
+  warn "PP file not found at: $PP_FILE"
+  exit 1
+fi
 if [[ ! -f "$CONFIG" ]]; then
   if [[ -z "${PP_FILE:-}" ]]; then
     warn "No PortfolioPerformance file specified. Re-run with:"
     warn "  PP_FILE=\"/path/to/Your.portfolio\" $0"
-    exit 1
-  fi
-  if [[ ! -f "$PP_FILE" ]]; then
-    warn "PP file not found at: $PP_FILE"
     exit 1
   fi
   cat > "$CONFIG" <<JSON
@@ -107,27 +109,31 @@ JSON
   chmod 600 "$CONFIG"
   say "Created $CONFIG"
 else
-  # Migrate configs from older versions: strip any plaintext secrets that used
-  # to live here (now in the keychain) and ensure keychainService is set.
-  removed="$(/usr/bin/python3 - "$CONFIG" "$LABEL" "$CERT_SHA" <<'PY'
+  # Existing config: keep secrets in the keychain (strip any legacy plaintext),
+  # refresh keychainService/certSHA256, and update the file path if PP_FILE set.
+  changes="$(/usr/bin/python3 - "$CONFIG" "$LABEL" "$CERT_SHA" "${PP_FILE:-}" <<'PY'
 import json, sys, os
 path = os.path.expanduser(sys.argv[1]); c = json.load(open(path))
-removed = [k for k in ("token", "tlsIdentity", "tlsPassword") if k in c]
-for k in removed: c.pop(k)
+notes = ["removed " + k for k in ("token", "tlsIdentity", "tlsPassword") if c.pop(k, None) is not None]
 c["keychainService"] = sys.argv[2]
 c["certSHA256"] = sys.argv[3]
+if sys.argv[4] and sys.argv[4] != c.get("file"):
+    c["file"] = sys.argv[4]; notes.append("updated file path")
 json.dump(c, open(path, "w"), indent=2)
-print(",".join(removed))
+print("; ".join(notes))
 PY
 )"
-  if [[ -n "$removed" ]]; then
-    say "Migrated $CONFIG — moved plaintext secrets to the keychain (removed: $removed)"
+  if [[ -n "$changes" ]]; then
+    say "Updated $CONFIG ($changes)"
   else
     say "Config $CONFIG already up to date"
   fi
 fi
 
 PORT="$(/usr/bin/python3 -c 'import json,os;print(json.load(open(os.path.expanduser("'"$CONFIG"'")))["port"])')"
+PP_USED="$(/usr/bin/python3 -c 'import json,os;print(json.load(open(os.path.expanduser("'"$CONFIG"'")))["file"])')"
+say "Syncing PortfolioPerformance file: $PP_USED"
+[[ -f "$PP_USED" ]] || warn "  (that file does not currently exist — edit $CONFIG to fix the path)"
 
 # --- 4. launchd agent -------------------------------------------------------
 say "Installing launchd agent..."
